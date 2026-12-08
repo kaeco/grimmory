@@ -39,6 +39,7 @@ public class KoboLibrarySyncService {
     private final KoboServerProxy koboServerProxy;
     private final ObjectMapper objectMapper;
     private final AppSettingService appSettingService;
+    private final KoboWhispersyncService koboWhispersyncService;
 
     private Collection<Entitlement> getEntitlementsFromKoboStoreResponse(ResponseEntity<JsonNode> koboStoreResponse) {
          return Optional.ofNullable(koboStoreResponse.getBody())
@@ -178,6 +179,7 @@ public class KoboLibrarySyncService {
     }
 
     private List<ChangedReadingState> syncReadingStatesToKobo(Long userId, String snapshotId) {
+        applyWhispersyncAudioPositions(userId);
         List<UserBookProgressEntity> booksNeedingSync =
                 userBookProgressRepository.findAllBooksNeedingKoboSync(userId, snapshotId);
 
@@ -200,6 +202,15 @@ public class KoboLibrarySyncService {
 
         log.info("Synced {} reading states to Kobo", changedStates.size());
         return changedStates;
+    }
+
+    /** Best effort: an audio position that cannot be fetched must never break the Kobo sync. */
+    private void applyWhispersyncAudioPositions(Long userId) {
+        try {
+            koboWhispersyncService.applyAudioPositions(userId);
+        } catch (RuntimeException e) {
+            log.warn("Whispersync audio positions skipped: {}", e.getMessage());
+        }
     }
 
     private boolean needsStatusSync(UserBookProgressEntity progress) {

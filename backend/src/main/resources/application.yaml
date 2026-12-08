@@ -21,6 +21,14 @@ app:
     groups-delimiter: ${REMOTE_AUTH_GROUPS_DELIMITER:\\s+}
   disk-type: ${DISK_TYPE:LOCAL}
 
+  # Optional: sync a Kobo reading position with Audiobookshelf through open-whispersync.
+  # Only the user named in username is synced, because the Audiobookshelf position is one person's.
+  whispersync:
+    enabled: ${WHISPERSYNC_ENABLED:false}
+    url: ${WHISPERSYNC_URL:}
+    username: ${WHISPERSYNC_USERNAME:}
+    timeout-ms: ${WHISPERSYNC_TIMEOUT_MS:4000}
+
   oidc:
     force-disable: ${FORCE_DISABLE_OIDC:false}
     allow-unsafe-hosts: ${OIDC_ALLOW_UNSAFE_HOSTS:false} # If enabled, turn off outbound SSRF filtering

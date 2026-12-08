@@ -58,6 +58,7 @@ public class KoboReadingStateService {
     private final KoboReadingStateBuilder readingStateBuilder;
     private final HardcoverSyncService hardcoverSyncService;
     private final KoreaderService koreaderService;
+    private final KoboWhispersyncService koboWhispersyncService;
 
     @Transactional
     public KoboReadingStateResponse saveReadingState(List<KoboReadingState> readingStates) {
@@ -251,9 +252,27 @@ public class KoboReadingStateService {
                     || progress.getReadStatus() != previousReadStatus)) {
                 koreaderService.syncProgressToKoreader(book.getId(), progress.getKoboProgressPercent(), userId);
                 hardcoverSyncService.syncProgressToHardcover(book.getId(), progress.getKoboProgressPercent(), userId);
+                pushPositionToWhispersync(userOpt.get(), book.getId(), bookmark, progress.getKoboProgressPercent());
             }
         } catch (NumberFormatException e) {
             log.warn("Invalid entitlement ID format: {}", readingState.getEntitlementId());
+        }
+    }
+
+    /** Best effort: tells whispersync where the Kobo is; a failure must never break the state update. */
+    private void pushPositionToWhispersync(BookLoreUserEntity user,
+                                           Long bookId,
+                                           KoboReadingState.CurrentBookmark bookmark,
+                                           Float progressPercent) {
+        try {
+            KoboReadingState.CurrentBookmark.Location location = bookmark != null ? bookmark.getLocation() : null;
+            if (location == null) {
+                return;
+            }
+            koboWhispersyncService.onKoboPositionReceived(
+                    user, bookId, location.getSource(), location.getValue(), progressPercent);
+        } catch (RuntimeException e) {
+            log.warn("Whispersync push skipped for book {}: {}", bookId, e.getMessage());
         }
     }
 

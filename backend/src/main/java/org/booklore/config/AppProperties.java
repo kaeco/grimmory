@@ -16,6 +16,7 @@ public class AppProperties {
     private RemoteAuth remoteAuth;
     private OutboundRequests outbound;
     private OIDC oidc;
+    private Whispersync whispersync = new Whispersync();
 
     /**
      * Type of disk storage where library files are stored.
@@ -48,6 +49,20 @@ public class AppProperties {
         private int connectTimeout = 15;
         private int readTimeout = 15;
         private List<String> restrictedRanges = List.of();
+    }
+
+    /**
+     * Optional link to an open-whispersync service, which keeps a Kobo reading position and an
+     * Audiobookshelf listening position in step. Off unless enabled.
+     */
+    @Getter
+    @Setter
+    public static class Whispersync {
+        private boolean enabled = false;
+        private String url = "";
+        /** The one Grimmory user whose Kobo position is synced with Audiobookshelf. */
+        private String username = "";
+        private int timeoutMs = 4000;
     }
 
     @Getter

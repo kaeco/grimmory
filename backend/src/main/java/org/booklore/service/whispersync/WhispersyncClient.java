@@ -258,7 +258,9 @@ public class WhispersyncClient {
 
     private static RestClient buildRestClient(AppProperties.Whispersync settings) {
         Duration timeout = Duration.ofMillis(settings != null ? settings.getTimeoutMs() : 4000);
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
+        // Plain HTTP/1.1 only: the default asks for an HTTP/2 upgrade, which whispersync's server
+        // does not support and which breaks request bodies on POST.
+        HttpClient httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(timeout).build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(timeout);
         return RestClient.builder().requestFactory(factory).build();

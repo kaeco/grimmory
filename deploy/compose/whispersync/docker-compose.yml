@@ -1,0 +1,65 @@
+# Grimmory, MariaDB and whispersync, all from images built by GitHub Actions on your forks.
+# Copy this folder and .env.example (as .env) to wherever you run Docker, fill in .env, then:
+#   docker compose pull && docker compose up -d
+services:
+  grimmory:
+    image: ghcr.io/kaeco/grimmory:whispersync
+    container_name: grimmory
+    environment:
+      - USER_ID=1000
+      - GROUP_ID=1000
+      - TZ=${TZ:-Etc/UTC}
+      - DATABASE_URL=jdbc:mariadb://mariadb:3306/grimmory
+      - DATABASE_USERNAME=grimmory
+      - DATABASE_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD in .env}
+      - WHISPERSYNC_ENABLED=true
+      - WHISPERSYNC_URL=http://whispersync:3005
+      - WHISPERSYNC_USERNAME=${GRIMMORY_USERNAME:?set GRIMMORY_USERNAME in .env}
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      whispersync:
+        condition: service_started
+    ports:
+      - "6060:6060"
+    volumes:
+      - ./data:/app/data
+      - ./books:/books
+      - ./bookdrop:/bookdrop
+    restart: unless-stopped
+
+  mariadb:
+    image: lscr.io/linuxserver/mariadb:11.4.8
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${TZ:-Etc/UTC}
+      - MYSQL_ROOT_PASSWORD=${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+      - MYSQL_DATABASE=grimmory
+      - MYSQL_USER=grimmory
+      - MYSQL_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - ./config:/config
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  whispersync:
+    image: ghcr.io/kaeco/open-whispersync:grimmory-support
+    container_name: whispersync
+    environment:
+      - MEDIA_ROOT=/media
+      - ABS_URL=${ABS_URL:?set ABS_URL in .env}
+      - ABS_TOKEN=${ABS_TOKEN:?set ABS_TOKEN in .env}
+      # Keep 0 until the Kobo moves forward correctly, then 1 to let it write to Audiobookshelf.
+      - WHISPERSYNC_ALLOW_ABS_WRITE=${WHISPERSYNC_ALLOW_ABS_WRITE:-0}
+    ports:
+      - "3005:3005"
+    volumes:
+      - ./whispersync-data:/app/data
+      # The folder holding your audiobooks AND the kepub files you make for whispersync.
+      - ${AUDIOBOOKS_PATH:?set AUDIOBOOKS_PATH in .env}:/media:ro
+    restart: unless-stopped

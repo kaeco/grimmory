@@ -15,7 +15,7 @@ services:
       - TZ=Etc/UTC
       - DATABASE_URL=jdbc:mariadb://mariadb:3306/grimmory
       - DATABASE_USERNAME=grimmory
-      - DATABASE_PASSWORD=your_secure_password
+      - DATABASE_PASSWORD=4b2bca1727163ead7579f788cf7e037c
       - SWAGGER_ENABLED=false
       - FORCE_DISABLE_OIDC=false
       # ALLOWED_ORIGINS=

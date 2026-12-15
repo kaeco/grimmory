@@ -17,6 +17,16 @@ This feature is off by default.
 - **Failures are ignored.** If whispersync is down or slow (default limit 4 seconds), the Kobo
   sync carries on as normal.
 
+## Running from GitHub Actions images
+
+On a fork, `.github/workflows/fork-whispersync-image.yml` runs the tests and publishes the image
+as `ghcr.io/<you>/grimmory:whispersync` when the feature branch is pushed. In the whispersync
+fork, the existing image workflow publishes `ghcr.io/<you>/open-whispersync:grimmory-support`.
+`deploy/compose/whispersync/` runs both, plus MariaDB, from those images: copy `.env.example`
+to `.env`, fill it in, then `docker compose pull` and `docker compose up -d`. In that stack
+Grimmory reaches whispersync at `http://whispersync:3005`, so the settings below are already
+filled in. You still need to make a kepub and add each book on the whispersync page.
+
 ## Setup
 
 1. Run whispersync and build an alignment map for each book. Use the Grimmory book id as the

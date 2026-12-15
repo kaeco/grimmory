@@ -13,8 +13,10 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,6 +69,16 @@ public class WhispersyncClient {
                                 String locationValue,
                                 float progressPercent,
                                 Float contentSourceProgressPercent) {
+    }
+
+    /**
+     * Where the audiobook is, as a KOReader position.
+     *
+     * @param audioAhead  true when the audio is clearly further on than the position KOReader sent
+     * @param xpointer    KOReader position path of the sentence the audio has reached
+     * @param percentage  whole-book progress as KOReader reports it, 0 to 1
+     */
+    public record KoreaderPosition(boolean audioAhead, String xpointer, float percentage) {
     }
 
     public boolean isEnabled() {
@@ -152,6 +164,73 @@ public class WhispersyncClient {
         } catch (RestClientException | IllegalArgumentException e) {
             log.debug("Whispersync: push skipped for book {}: {}", bookId, e.getMessage());
         }
+    }
+
+    /**
+     * The audiobook position as a KOReader position, with whispersync's verdict on whether it is
+     * ahead of what KOReader last saved. Empty when the book has no map, Audiobookshelf has no
+     * position, or the call fails.
+     *
+     * @param xpointer   the position path KOReader last saved, if any
+     * @param percentage the progress KOReader last saved as 0 to 1, if any
+     */
+    public Optional<KoreaderPosition> fetchKoreaderPosition(long bookId, String xpointer, Float percentage) {
+        try {
+            UriComponentsBuilder uri = baseUri().pathSegment("koreader", "position", String.valueOf(bookId));
+            Map<String, Object> variables = new HashMap<>();
+            if (StringUtils.hasText(xpointer)) {
+                uri.queryParam("xpointer", "{xpointer}");
+                variables.put("xpointer", xpointer);
+            }
+            if (percentage != null) {
+                uri.queryParam("percentage", "{percentage}");
+                variables.put("percentage", percentage);
+            }
+            URI target = uri.encode().buildAndExpand(variables).toUri();
+            Map<String, Object> body = restClient.get()
+                    .uri(target)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(JSON_OBJECT);
+            return parseKoreaderPosition(body);
+        } catch (RestClientException | IllegalArgumentException e) {
+            log.debug("Whispersync: no KOReader position for book {}: {}", bookId, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Tells whispersync where KOReader is. Whispersync decides whether Audiobookshelf should
+     * move, and only ever writes when its own write switch is on.
+     */
+    @Async
+    public void pushKoreaderPosition(long bookId, String xpointer) {
+        if (!StringUtils.hasText(xpointer)) {
+            return;
+        }
+        try {
+            Map<String, Object> result = restClient.post()
+                    .uri(baseUri().pathSegment("koreader", "push-to-abs", String.valueOf(bookId)).build().toUri())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("xpointer", xpointer))
+                    .retrieve()
+                    .body(JSON_OBJECT);
+            log.debug("Whispersync: KOReader push for book {} -> {}", bookId, result);
+        } catch (RestClientException | IllegalArgumentException e) {
+            log.debug("Whispersync: KOReader push skipped for book {}: {}", bookId, e.getMessage());
+        }
+    }
+
+    static Optional<KoreaderPosition> parseKoreaderPosition(Map<String, Object> body) {
+        if (body == null) {
+            return Optional.empty();
+        }
+        String xpointer = toText(body.get("xpointer"));
+        Float percentage = toFloat(body.get("percentage"));
+        if (xpointer == null || percentage == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new KoreaderPosition(Boolean.TRUE.equals(body.get("audio_ahead")), xpointer, percentage));
     }
 
     static Optional<AudioPosition> parseAudioPosition(Map<String, Object> body) {

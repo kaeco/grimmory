@@ -2,6 +2,7 @@ package org.booklore.service.whispersync;
 
 import org.booklore.config.AppProperties;
 import org.booklore.service.whispersync.WhispersyncClient.AudioPosition;
+import org.booklore.service.whispersync.WhispersyncClient.KoreaderPosition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -150,5 +151,87 @@ class WhispersyncClientTest {
                 .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
 
         assertDoesNotThrow(() -> client.pushKoboPosition(42, "a.xhtml", "kobo.1.1", 1f));
+    }
+
+    private static final String SAVED_PATH = "/body/DocFragment[25]/body/div/div/p[4]/span/span[4]/text().7";
+
+    @Test
+    @DisplayName("asks for the KOReader position, sending the saved path and percentage")
+    void fetchKoreaderPosition() {
+        server.expect(request -> {
+                    assertEquals("/koreader/position/7", request.getURI().getPath());
+                    String query = request.getURI().getQuery();
+                    assertTrue(query.contains("xpointer=" + SAVED_PATH), query);
+                    assertTrue(query.contains("percentage=0.5"), query);
+                })
+                .andRespond(withSuccess("""
+                        {"audio_ahead": true, "xpointer": "/body/DocFragment[3]/body/div/p/text().0", "percentage": 0.62}
+                        """, MediaType.APPLICATION_JSON));
+
+        Optional<KoreaderPosition> position = client.fetchKoreaderPosition(7, SAVED_PATH, 0.5f);
+
+        assertTrue(position.orElseThrow().audioAhead());
+        assertEquals("/body/DocFragment[3]/body/div/p/text().0", position.get().xpointer());
+        assertEquals(0.62f, position.get().percentage());
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("a KOReader position can be requested before KOReader has saved anything")
+    void fetchKoreaderPositionWithoutSavedPosition() {
+        server.expect(request -> {
+                    assertEquals("/koreader/position/7", request.getURI().getPath());
+                    assertNull(request.getURI().getQuery());
+                })
+                .andRespond(withSuccess("{\"audio_ahead\": false, \"xpointer\": \"/p\", \"percentage\": 0.1}",
+                        MediaType.APPLICATION_JSON));
+
+        assertFalse(client.fetchKoreaderPosition(7, null, null).orElseThrow().audioAhead());
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("a book without a map gives no KOReader position")
+    void fetchKoreaderPositionNotFound() {
+        server.expect(request -> assertEquals("/koreader/position/7", request.getURI().getPath()))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+        assertTrue(client.fetchKoreaderPosition(7, SAVED_PATH, 0.5f).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a KOReader reply missing its path or percentage is ignored, and ahead defaults to false")
+    void parseKoreaderPosition() {
+        assertTrue(WhispersyncClient.parseKoreaderPosition(null).isEmpty());
+        assertTrue(WhispersyncClient.parseKoreaderPosition(Map.of("percentage", 0.5)).isEmpty());
+        assertTrue(WhispersyncClient.parseKoreaderPosition(Map.of("xpointer", "/p")).isEmpty());
+        assertFalse(WhispersyncClient.parseKoreaderPosition(Map.of("xpointer", "/p", "percentage", 0.5))
+                .orElseThrow().audioAhead());
+    }
+
+    @Test
+    @DisplayName("pushing a KOReader position posts the path to whispersync")
+    void pushKoreaderPosition() {
+        server.expect(requestTo("http://whispersync.test:3005/koreader/push-to-abs/7"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("""
+                        {"xpointer": "/body/DocFragment[25]/body/div/div/p[4]/span/span[4]/text().7"}
+                        """))
+                .andRespond(withSuccess("{\"action\": \"noop\"}", MediaType.APPLICATION_JSON));
+
+        client.pushKoreaderPosition(7, SAVED_PATH);
+
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("an empty or failed KOReader push never throws")
+    void pushKoreaderPositionSwallowsErrors() {
+        server.expect(requestTo("http://whispersync.test:3005/koreader/push-to-abs/7"))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        assertDoesNotThrow(() -> client.pushKoreaderPosition(7, SAVED_PATH));
+        assertDoesNotThrow(() -> client.pushKoreaderPosition(7, ""));
+        assertDoesNotThrow(() -> client.pushKoreaderPosition(7, null));
     }
 }

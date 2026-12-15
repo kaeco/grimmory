@@ -10,6 +10,7 @@ import org.booklore.model.enums.BookFileType;
 import org.booklore.model.enums.ReadStatus;
 import org.booklore.repository.*;
 import org.booklore.service.hardcover.HardcoverSyncService;
+import org.booklore.service.whispersync.WhispersyncClient;
 import org.booklore.util.koreader.EpubCfiService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,6 +21,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 @AllArgsConstructor
@@ -27,6 +29,8 @@ import java.util.Map;
 public class KoreaderService {
     private static final String DEFAULT_DEVICE_NAME = "Grimmory";
     private static final String DEFAULT_DEVICE_ID = "Grimmory";
+    // Shown by KOReader as the device that last read the book when the audiobook is ahead.
+    private static final String AUDIOBOOK_DEVICE_NAME = "Audiobookshelf";
 
     private final UserBookProgressRepository progressRepository;
     private final UserBookFileProgressRepository fileProgressRepository;
@@ -35,6 +39,7 @@ public class KoreaderService {
     private final KoreaderUserRepository koreaderUserRepository;
     private final HardcoverSyncService hardcoverSyncService;
     private final EpubCfiService epubCfiService;
+    private final WhispersyncClient whispersyncClient;
 
     public ResponseEntity<Map<String, String>> authorizeUser() {
         KoreaderUserDetails authDetails = getAuthDetails();
@@ -48,7 +53,19 @@ public class KoreaderService {
     public KoreaderProgress getProgress(String bookHash) {
         KoreaderUserDetails authDetails = getAuthDetailsWithSyncCheck();
         BookEntity book = findBookByHash(bookHash);
-        UserBookProgressEntity progress = findUserProgress(authDetails.getBookLoreUserId(), book.getId());
+        Optional<UserBookProgressEntity> storedProgress =
+                progressRepository.findByUserIdAndBookId(authDetails.getBookLoreUserId(), book.getId());
+
+        // With whispersync on, offer the audiobook position when it is further on than the
+        // position KOReader last saved. Never moves KOReader backward.
+        Optional<KoreaderProgress> audioProgress =
+                audioPositionAheadOfDevice(authDetails, book, bookHash, storedProgress.orElse(null));
+        if (audioProgress.isPresent()) {
+            return audioProgress.get();
+        }
+
+        UserBookProgressEntity progress = storedProgress.orElseThrow(
+                () -> ApiError.GENERIC_NOT_FOUND.createException("No progress found for user and book"));
 
         log.info("getProgress: fetched progress='{}' percentage={} for userId={} bookHash={}",
                 progress.getKoreaderProgress(), progress.getKoreaderProgressPercent(),
@@ -110,6 +127,58 @@ public class KoreaderService {
             Float progressPercent = normalizeProgressPercent(koProgress.getPercentage());
             hardcoverSyncService.syncProgressToHardcover(book.getId(), progressPercent, authDetails.getBookLoreUserId());
         }
+
+        pushPositionToWhispersync(user, book, koProgress);
+    }
+
+    /**
+     * The audiobook position as KOReader progress, when whispersync is on for this user, the book
+     * is an EPUB with a map, and the audio is clearly ahead. Any failure just means "no".
+     */
+    private Optional<KoreaderProgress> audioPositionAheadOfDevice(KoreaderUserDetails authDetails, BookEntity book,
+                                                                  String bookHash, UserBookProgressEntity stored) {
+        if (whispersyncClient == null) {
+            return Optional.empty();
+        }
+        try {
+            BookLoreUserEntity user = userRepository.findById(authDetails.getBookLoreUserId()).orElse(null);
+            if (user == null || !whispersyncClient.isSyncedUser(user.getUsername()) || !isEpub(book)) {
+                return Optional.empty();
+            }
+            String savedPath = stored != null ? stored.getKoreaderProgress() : null;
+            Float savedPercent = stored != null ? stored.getKoreaderProgressPercent() : null;
+            return whispersyncClient.fetchKoreaderPosition(book.getId(), savedPath, savedPercent)
+                    .filter(WhispersyncClient.KoreaderPosition::audioAhead)
+                    .map(position -> KoreaderProgress.builder()
+                            .timestamp(Instant.now().getEpochSecond())
+                            .document(bookHash)
+                            .progress(position.xpointer())
+                            .percentage(position.percentage())
+                            .device(AUDIOBOOK_DEVICE_NAME)
+                            .device_id(AUDIOBOOK_DEVICE_NAME)
+                            .build());
+        } catch (RuntimeException e) {
+            log.warn("Whispersync lookup skipped for book {}: {}", book.getId(), e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private void pushPositionToWhispersync(BookLoreUserEntity user, BookEntity book, KoreaderProgress koProgress) {
+        try {
+            if (whispersyncClient != null
+                    && koProgress.getProgress() != null
+                    && whispersyncClient.isSyncedUser(user.getUsername())
+                    && isEpub(book)) {
+                whispersyncClient.pushKoreaderPosition(book.getId(), koProgress.getProgress());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Whispersync push skipped for book {}: {}", book.getId(), e.getMessage());
+        }
+    }
+
+    private static boolean isEpub(BookEntity book) {
+        BookFileEntity primaryFile = book.getPrimaryBookFile();
+        return primaryFile != null && primaryFile.getBookType() == BookFileType.EPUB;
     }
 
     @Transactional
@@ -284,11 +353,6 @@ public class KoreaderService {
     private BookLoreUserEntity findBookLoreUser(long userId) {
         return userRepository.findById(userId)
                 .orElseThrow(() -> ApiError.GENERIC_NOT_FOUND.createException("User not found with id " + userId));
-    }
-
-    private UserBookProgressEntity findUserProgress(long userId, Long bookId) {
-        return progressRepository.findByUserIdAndBookId(userId, bookId)
-                .orElseThrow(() -> ApiError.GENERIC_NOT_FOUND.createException("No progress found for user and book"));
     }
 
     private UserBookProgressEntity getOrCreateUserProgress(BookLoreUserEntity user, BookEntity book) {

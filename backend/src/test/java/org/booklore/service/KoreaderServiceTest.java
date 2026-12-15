@@ -22,6 +22,7 @@ import org.booklore.repository.UserRepository;
 import org.booklore.repository.KoreaderUserRepository;
 import org.booklore.service.hardcover.HardcoverSyncService;
 import org.booklore.service.koreader.KoreaderService;
+import org.booklore.service.whispersync.WhispersyncClient;
 import org.booklore.util.koreader.EpubCfiService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -58,6 +59,8 @@ class KoreaderServiceTest {
     HardcoverSyncService hardcoverSyncService;
     @Mock
     EpubCfiService epubCfiService;
+    @Mock
+    WhispersyncClient whispersyncClient;
 
     @InjectMocks
     KoreaderService service;
@@ -542,5 +545,125 @@ class KoreaderServiceTest {
         primaryFile.setFileName("book.epub");
         book.setBookFiles(Set.of(primaryFile));
         return book;
+    }
+
+    // ---- whispersync: audiobook position <-> KOReader position ----
+
+    private BookEntity epubBook(long id) {
+        BookFileEntity epub = mock(BookFileEntity.class);
+        when(epub.getBookType()).thenReturn(BookFileType.EPUB);
+        BookEntity book = mock(BookEntity.class);
+        when(book.getId()).thenReturn(id);
+        when(book.getPrimaryBookFile()).thenReturn(epub);
+        return book;
+    }
+
+    private void syncedUser(String username, boolean synced) {
+        var user = new BookLoreUserEntity();
+        user.setId(42L);
+        user.setUsername(username);
+        when(userRepo.findById(42L)).thenReturn(Optional.of(user));
+        when(whispersyncClient.isSyncedUser(username)).thenReturn(synced);
+    }
+
+    private UserBookProgressEntity savedKoreaderProgress() {
+        var prog = new UserBookProgressEntity();
+        prog.setKoreaderLastSyncTime(Instant.now());
+        prog.setKoreaderProgress("saved");
+        prog.setKoreaderProgressPercent(0.2F);
+        return prog;
+    }
+
+    @Test
+    void getProgress_offersAudiobookPositionWhenItIsAhead() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(99L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 99L)).thenReturn(Optional.of(savedKoreaderProgress()));
+        syncedUser("Kacie", true);
+        when(whispersyncClient.fetchKoreaderPosition(99L, "saved", 0.2F))
+                .thenReturn(Optional.of(new WhispersyncClient.KoreaderPosition(true, "/audio/path", 0.45F)));
+
+        KoreaderProgress out = service.getProgress("h");
+
+        assertEquals("h", out.getDocument());
+        assertEquals("/audio/path", out.getProgress());
+        assertEquals(0.45F, out.getPercentage());
+        assertEquals("Audiobookshelf", out.getDevice());
+        assertNotNull(out.getTimestamp());
+    }
+
+    @Test
+    void getProgress_keepsKoreaderPositionWhenAudioIsNotAhead() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(99L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 99L)).thenReturn(Optional.of(savedKoreaderProgress()));
+        syncedUser("Kacie", true);
+        when(whispersyncClient.fetchKoreaderPosition(99L, "saved", 0.2F))
+                .thenReturn(Optional.of(new WhispersyncClient.KoreaderPosition(false, "/audio/path", 0.1F)));
+
+        KoreaderProgress out = service.getProgress("h");
+
+        assertEquals("saved", out.getProgress());
+        assertEquals(0.2F, out.getPercentage());
+    }
+
+    @Test
+    void getProgress_offersAudiobookPositionWhenKoreaderHasNoneYet() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(99L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 99L)).thenReturn(Optional.empty());
+        syncedUser("Kacie", true);
+        when(whispersyncClient.fetchKoreaderPosition(99L, null, null))
+                .thenReturn(Optional.of(new WhispersyncClient.KoreaderPosition(true, "/audio/path", 0.3F)));
+
+        assertEquals("/audio/path", service.getProgress("h").getProgress());
+    }
+
+    @Test
+    void getProgress_fallsBackToSavedPositionWhenWhispersyncHasNothing() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(99L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 99L)).thenReturn(Optional.of(savedKoreaderProgress()));
+        syncedUser("Kacie", true);
+        when(whispersyncClient.fetchKoreaderPosition(99L, "saved", 0.2F)).thenReturn(Optional.empty());
+
+        assertEquals("saved", service.getProgress("h").getProgress());
+    }
+
+    @Test
+    void getProgress_neverAsksWhispersyncForOtherUsers() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(99L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 99L)).thenReturn(Optional.of(savedKoreaderProgress()));
+        syncedUser("someone-else", false);
+
+        assertEquals("saved", service.getProgress("h").getProgress());
+        verify(whispersyncClient, never()).fetchKoreaderPosition(anyLong(), any(), any());
+    }
+
+    @Test
+    void saveProgress_tellsWhispersyncForTheSyncedUser() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(7L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 7L)).thenReturn(Optional.empty());
+        syncedUser("Kacie", true);
+
+        service.saveProgress("h", KoreaderProgress.builder()
+                .document("h").progress("x").percentage(0.6F).device("d").device_id("id").build());
+
+        verify(whispersyncClient).pushKoreaderPosition(7L, "x");
+    }
+
+    @Test
+    void saveProgress_doesNotTellWhispersyncAboutOtherUsers() {
+        when(details.isSyncEnabled()).thenReturn(true);
+        when(bookRepo.findByCurrentHash("h")).thenReturn(Optional.of(epubBook(7L)));
+        when(progressRepo.findByUserIdAndBookId(42L, 7L)).thenReturn(Optional.empty());
+        syncedUser("someone-else", false);
+
+        service.saveProgress("h", KoreaderProgress.builder()
+                .document("h").progress("x").percentage(0.6F).device("d").device_id("id").build());
+
+        verify(whispersyncClient, never()).pushKoreaderPosition(anyLong(), any());
     }
 }

@@ -156,32 +156,28 @@
             </div>
           </div>
 
-          <div class="ratings-section">
-
-            <div class="personal-rating">
-              <div class="rating-group">
-                <i class="pi pi-thumbs-up-fill rating-icon" [pTooltip]="t('personalRating')" tooltipPosition="top"></i>
-                <p-rating
-                  [ngModel]="book?.personalRating"
-                  (onRate)="onPersonalRatingChange(book, $event)"
-                  stars="10"
-                  [style.--p-rating-icon-active-color]="getStarColorScaled(book?.personalRating, 10)" />
-              </div>
+          <div class="personal-rating">
+            <app-rating
+              #rating
+              allowHalf
+              showValue
+              [value]="(book.personalRating ?? 0) / 2"
+              (valueChange)="onPersonalRatingChange(book, $event)"
+              [ariaLabel]="t('personalRating')" />
+            @if (rating.value()) {
               <p-button
                 text
                 size="small"
                 icon="pi pi-undo"
-                severity="warn"
-                (onClick)="resetPersonalRating(book)"
+                severity="secondary"
+                (onClick)="rating.focus({preventScroll: true}); resetPersonalRating(book)"
                 [pTooltip]="t('resetRating')"
                 tooltipPosition="top"
                 class="reset-button" />
-            </div>
-
-            @if (providerBadges().length > 0) {
-              <div class="gradient-divider"></div>
             }
+          </div>
 
+          @if (providerBadges().length > 0) {
             <div class="external-ratings">
               @for (provider of providerBadges(); track provider.id) {
                 <span
@@ -194,7 +190,7 @@
                 </span>
               }
             </div>
-          </div>
+          }
 
           <div class="tags-section">
             @if (book?.metadata?.categories?.length) {

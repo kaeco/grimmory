@@ -549,15 +549,6 @@ class KoreaderServiceTest {
 
     // ---- whispersync: audiobook position <-> KOReader position ----
 
-    private BookEntity epubBook(long id) {
-        BookFileEntity epub = mock(BookFileEntity.class);
-        when(epub.getBookType()).thenReturn(BookFileType.EPUB);
-        BookEntity book = mock(BookEntity.class);
-        when(book.getId()).thenReturn(id);
-        when(book.getPrimaryBookFile()).thenReturn(epub);
-        return book;
-    }
-
     private void syncedUser(String username, boolean synced) {
         var user = new BookLoreUserEntity();
         user.setId(42L);
